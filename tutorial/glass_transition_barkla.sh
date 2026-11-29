@@ -77,17 +77,19 @@ if [[ ${1:-} == --run ]]; then
     module swap gromacs/2024.3-gcc14.2.0 gromacs/2024.3-openmpi5.0.8-gcc14.2.0
     export PATH="${plain_gmx%/*}:$PATH"
     type -P gmx_mpi >/dev/null || die 'Missing MPI GROMACS.'
-    real_mpirun=$(type -P mpirun) || die 'Missing Open MPI.'
+    type -P srun >/dev/null || die 'Missing Slurm srun.'
     export FI_PROVIDER=opx OMP_NUM_THREADS="$threads" OMP_PLACES=cores OMP_PROC_BIND=close
-    # The upstream driver calls bare mpirun. Supply binding options on the actual launch command.
+    # The upstream driver calls mpirun for both stages. Let Slurm launch and bind the ranks.
     launcher_dir=$(mktemp -d "$TMPDIR/.polyrapid-mpi.XXXXXXXX")
     trap 'rm -f -- "$launcher_dir/mpirun"; rmdir -- "$launcher_dir"' EXIT
     cat > "$launcher_dir/mpirun" <<'LAUNCH'
 #!/bin/sh
-exec "$POLYRAPID_MPIRUN" -n "$SLURM_NTASKS" --map-by "slot:PE=$SLURM_CPUS_PER_TASK" --bind-to core "$@"
+exec srun --mpi=pmix_v5 --nodes=1 \
+    --ntasks="${SLURM_NTASKS:?}" --cpus-per-task="${SLURM_CPUS_PER_TASK:?}" \
+    --cpu-bind=verbose,cores --kill-on-bad-exit=1 "$@"
 LAUNCH
     chmod 700 "$launcher_dir/mpirun"
-    export POLYRAPID_MPIRUN="$real_mpirun" PATH="$launcher_dir:$PATH"
+    export PATH="$launcher_dir:$PATH"
     # The upstream energy command opens its XVG twice. A positive backup count keeps stdout separate.
     export GMX_MAXBACKUP=99
     printf 'Material %s | equilibration %s | %s | MPI ranks %s x threads %s\n' "$material" "$previous_job" "$coordinates" "$ranks" "$threads"
